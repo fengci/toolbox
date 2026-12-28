@@ -9,8 +9,14 @@
 DOMAIN-KEYWORD,pangolin-sdk-toutiao,REJECT
 DOMAIN-SUFFIX,pglstatp-toutiao.com,REJECT
 
-# 番茄小说专用视频广告节点
+# 番茄小说专用视频/直播广告（精确限定 UA 含 -novel，不影响抖音/抖音商城，也不影响听书 fqnovelvod.com）
 DOMAIN,v6-novelapp.ixigua.com,REJECT
+AND,((USER-AGENT,*-novel*),(DOMAIN-KEYWORD,douyincdn)),REJECT
+AND,((USER-AGENT,*-novel*),(URL-REGEX,^https?:\/\/.*douyincdn\.com\/)),REJECT
+
+# 字节广告下发接口（补齐 ads3-normal-lq / ads5-normal-lq / ads3-normal-xh 等带机房后缀的变体）
+AND,((DOMAIN-KEYWORD,ads),(DOMAIN-KEYWORD,-normal-),(DOMAIN-SUFFIX,zijieapi.com)),REJECT
+AND,((DOMAIN-KEYWORD,-ad),(DOMAIN-SUFFIX,searchpstatp.com)),REJECT
 
 # 原插件中明确非抖音业务的第三方广告/推送 SDK
 DOMAIN,api.iegadp.qq.com,REJECT
