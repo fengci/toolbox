@@ -5,8 +5,8 @@
 #!tag=番茄精简
 
 [Rule]
-# 穿山甲广告平台（番茄小说开屏/底部/章末广告主力来源）
-DOMAIN-SUFFIX,pangolin-sdk-toutiao.com,REJECT
+# 穿山甲广告平台（番茄小说开屏/底部/章末广告主力来源，兼容 toutiao1/2 等轮换域名）
+DOMAIN-KEYWORD,pangolin-sdk-toutiao,REJECT
 DOMAIN-SUFFIX,pglstatp-toutiao.com,REJECT
 
 # 番茄小说专用视频广告节点
