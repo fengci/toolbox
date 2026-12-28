@@ -9,9 +9,11 @@ toolbox/
 └── loon/
     ├── plugins/
     │   ├── FanQieNovel_Clean.lpx   # 番茄小说精简去广告（兼容抖音 / 抖音商城）
-    │   └── cmcc_checkin.plugin     # 中国移动每日签到（支持 SSO 自动换票续期）
+    │   ├── cmcc_checkin.plugin     # 中国移动每日签到（支持 SSO 自动换票续期）
+    │   └── smzdm_checkin.plugin    # 什么值得买每日签到 + 领奖励
     └── scripts/
-        └── cmcc_checkin.js         # 中国移动签到脚本
+        ├── cmcc_checkin.js         # 中国移动签到脚本
+        └── smzdm_checkin.js        # 什么值得买签到脚本
 ```
 
 后续可按类别继续扩展（例如 `loon/rules/`、`surge/`、`clash/`、`userscripts/`、`shell/` 等）。
@@ -36,4 +38,14 @@ Raw 链接：
 
 ```text
 https://raw.githubusercontent.com/fengci/toolbox/main/loon/plugins/cmcc_checkin.plugin
+```
+
+### 3. 什么值得买签到
+
+自动抓取 `user-api.smzdm.com/(checkin|user)` 的 Cookie（仅 `sess` 变化时通知），内置零依赖纯 JS MD5 签名，定时后台直连签到并查询当日奖励。
+
+Raw 链接：
+
+```text
+https://raw.githubusercontent.com/fengci/toolbox/main/loon/plugins/smzdm_checkin.plugin
 ```
