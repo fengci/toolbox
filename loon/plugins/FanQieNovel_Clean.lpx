@@ -1,0 +1,46 @@
+#!name=番茄小说去广告（精简兼容抖音）
+#!desc=仅屏蔽番茄小说/穿山甲广告，移除会误杀抖音商城与字节通用服务的域名、正则和盲拦IP-CIDR
+#!author=fengci
+#!homepage=https://github.com/fengci/toolbox
+#!tag=番茄精简
+
+[Rule]
+# 穿山甲广告平台（番茄小说开屏/底部/章末广告主力来源）
+DOMAIN-SUFFIX,pangolin-sdk-toutiao.com,REJECT
+DOMAIN-SUFFIX,pglstatp-toutiao.com,REJECT
+
+# 番茄小说专用视频广告节点
+DOMAIN,v6-novelapp.ixigua.com,REJECT
+
+# 原插件中明确非抖音业务的第三方广告/推送 SDK
+DOMAIN,api.iegadp.qq.com,REJECT
+DOMAIN,msync-im1-vip6-std.easemob.com,REJECT
+DOMAIN,apd-pcdnwxlogin.teg.tencent-cloud.net,REJECT
+
+# 注意：已刻意剔除以下会误伤抖音 / 抖音商城 / 字节系共用服务的规则：
+# - ecombdapi.com / ecombdimg.com / aio.*.ecombdimg.com
+# - DOMAIN-KEYWORD,zijieapi
+# - bytedance.com / bytegoofy.com / byteorge.com
+# - i / i-lq / is / security-lq / tnc3-* / vas-lf-x .snssdk.com
+# - webcast.*.douyinpic.com / webcast.*.douyinstatic.com / pull-flv.*.douyincdn.com
+# - sf3-ttcdn-tos.pstatp.com 及全部 16 条写死 IP-CIDR
+
+[Rewrite]
+# 番茄小说视频广告（仅匹配 novelapp 专属域）
+^https?:\/\/v\d+-novelapp\.fqnovelvod\.com\/.+\/video\/.+ - reject
+
+# 静态广告资源（仅精准路径，避免误伤 pstatp 正常内容）
+^https?:\/\/.+\.pstatp\.com\/(obj\/|img\/)?(ad-app-package|ad|web\.business\.image|ad-site-adstyle-public)\/.+ - reject
+^https?:\/\/.+\.pstatp\.com\/obj\/ad-pattern\/renderer - reject
+^https?:\/\/.+\.pstatp\.com\/obj\/mosaic-legacy\/.+\?from=ad - reject
+^https?:\/\/.+\.pstatp\.com\/bytecom\/resource\/track_log\/src\/.+ - reject
+
+# 拼多多引流广告（原插件规则）
+^https?:\/\/adim\.pinduoduo\.com\/.+\/toutiao\?.+ - reject
+
+# 仅限明文 HTTP 的字节广告资源（不把 *.byteimg.com / *.snssdk.com 加入 MITM，避免影响抖音）
+^http:\/\/.+\.byteimg\.com\/(ad-app-package|web\.business\.image) - reject
+
+[MITM]
+# 仅解密番茄小说视频广告、pstatp 广告路径及拼多多引流页；不解密 gurd.snssdk.com / *.snssdk.com / *.byteimg.com
+hostname = *novelapp.fqnovelvod.com, *.pstatp.com, adim.pinduoduo.com
