@@ -9,12 +9,14 @@
 DOMAIN-KEYWORD,pangolin-sdk-toutiao,REJECT
 DOMAIN-SUFFIX,pglstatp-toutiao.com,REJECT
 
-# 番茄小说专用视频/直播广告（精确限定 UA 含 -novel，不影响抖音/抖音商城，也不影响听书 fqnovelvod.com）
+# 番茄小说专用视频/直播广告（精确限定 UA 含 -novel 或 -novelapp 视频广告域，不影响抖音/抖音商城，也不影响听书 *-fq-tts.fqnovelvod.com）
 DOMAIN,v6-novelapp.ixigua.com,REJECT
+AND,((DOMAIN-KEYWORD,-novelapp),(DOMAIN-SUFFIX,fqnovelvod.com)),REJECT
 AND,((USER-AGENT,*-novel*),(DOMAIN-KEYWORD,douyincdn)),REJECT
 AND,((USER-AGENT,*-novel*),(URL-REGEX,^https?:\/\/.*douyincdn\.com\/)),REJECT
 
-# 字节广告下发接口（补齐 ads3-normal-lq / ads5-normal-lq / ads3-normal-xh 等带机房后缀的变体）
+# 字节增值/广告下发接口（补齐 vas-lf-x 及 ads3-normal-lq / ads5-normal-lq / ads3-normal-xh 等变体）
+DOMAIN,vas-lf-x.snssdk.com,REJECT
 AND,((DOMAIN-KEYWORD,ads),(DOMAIN-KEYWORD,-normal-),(DOMAIN-SUFFIX,zijieapi.com)),REJECT
 AND,((DOMAIN-KEYWORD,-ad),(DOMAIN-SUFFIX,searchpstatp.com)),REJECT
 
@@ -27,14 +29,11 @@ DOMAIN,apd-pcdnwxlogin.teg.tencent-cloud.net,REJECT
 # - ecombdapi.com / ecombdimg.com / aio.*.ecombdimg.com
 # - DOMAIN-KEYWORD,zijieapi
 # - bytedance.com / bytegoofy.com / byteorge.com
-# - i / i-lq / is / security-lq / tnc3-* / vas-lf-x .snssdk.com
+# - i / i-lq / is / security-lq / tnc3-* .snssdk.com
 # - webcast.*.douyinpic.com / webcast.*.douyinstatic.com / pull-flv.*.douyincdn.com
 # - sf3-ttcdn-tos.pstatp.com 及全部 16 条写死 IP-CIDR
 
 [Rewrite]
-# 番茄小说视频广告（仅匹配 novelapp 专属域）
-^https?:\/\/v\d+-novelapp\.fqnovelvod\.com\/.+\/video\/.+ - reject
-
 # 静态广告资源（仅精准路径，避免误伤 pstatp 正常内容）
 ^https?:\/\/.+\.pstatp\.com\/(obj\/|img\/)?(ad-app-package|ad|web\.business\.image|ad-site-adstyle-public)\/.+ - reject
 ^https?:\/\/.+\.pstatp\.com\/obj\/ad-pattern\/renderer - reject
@@ -48,5 +47,5 @@ DOMAIN,apd-pcdnwxlogin.teg.tencent-cloud.net,REJECT
 ^http:\/\/.+\.byteimg\.com\/(ad-app-package|web\.business\.image) - reject
 
 [MITM]
-# 仅解密番茄小说视频广告、pstatp 广告路径及拼多多引流页；不解密 gurd.snssdk.com / *.snssdk.com / *.byteimg.com
-hostname = *novelapp.fqnovelvod.com, *.pstatp.com, adim.pinduoduo.com
+# 仅解密 pstatp 广告路径及拼多多引流页；不解密 *novelapp.fqnovelvod.com（会触发 TLS 失败重试风暴）及 gurd.snssdk.com / *.snssdk.com / *.byteimg.com
+hostname = *.pstatp.com, adim.pinduoduo.com
