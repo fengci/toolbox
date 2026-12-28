@@ -1,0 +1,623 @@
+/**
+ * 中国移动 APP / 移动营业厅每日签到（Loon）
+ * https://github.com/fengci/toolbox
+ *
+ * 特性：
+ * - 自动抓取 /qwhdsso/appTokenLogin 的 APP 长期登录态凭据（jwtToken + token）
+ * - 当 30 分钟短效的 QWHD_SESSION_TOKEN 失效时，自动走 4 步 SSO 静默换票续期：
+ *   1) GET  actUrl (auto-redirect=false) -> 取 302 Location + qwhd_center_router/yx Cookie
+ *   2) GET  /qwhdsso/login?...           -> 从内联 JS 提取一次性 sid
+ *   3) POST /qwhdsso/appTokenLogin?sid=  -> 换取 data.url（含 &token=<sid>）
+ *   4) GET  data.url (auto-redirect=false)-> 读取全新 Set-Cookie: QWHD_SESSION_TOKEN
+ * - 兼容直接传入完整 Cookie 或手动抓取的 QWHD_SESSION_TOKEN
+ *
+ * 依据 Loon 官方文档：
+ * - $httpClient.timeout 单位是毫秒（默认 5000）
+ * - 指定直连用 node: "DIRECT"
+ */
+
+var NAME = "中国移动签到";
+var BASE = "https://wx.10086.cn/qwhdhub/api/mark";
+var DEFAULT_ACT_URL =
+  "https://wx.10086.cn/qwhdhub/qwhdmark/1021122301?channelId=P00000132551&yx=1391563122";
+
+var STORE_KEY = "CMCC_QWHD_COOKIE";
+var TOKEN_KEY = "CMCC_QWHD_TOKEN";
+var APP_AUTH_KEY = "CMCC_QWHD_APP_AUTH";
+var SSO_COOKIE_KEY = "CMCC_QWHD_SSO_COOKIE";
+var DEFAULT_UA =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) " +
+  "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148/wkwebview " +
+  "leadeon/12.5.9/CMCCIT";
+
+var HTTP_TIMEOUT_MS = 20000;
+
+if (typeof $request !== "undefined" && $request && $request.headers) {
+  handleCapture();
+} else {
+  checkin();
+}
+
+function handleCapture() {
+  try {
+    var url = String($request.url || "");
+    if (url.indexOf("/qwhdsso/appTokenLogin") !== -1) {
+      captureAppAuth();
+    } else if (url.indexOf("/qwhdhub/") !== -1) {
+      captureCookie();
+    }
+  } catch (e) {
+    console.log("[" + NAME + "] 抓包处理失败：" + e);
+  }
+  $done({});
+}
+
+function captureAppAuth() {
+  var bodyStr = $request.body ? String($request.body) : "";
+  var payload = safeJson(bodyStr);
+  if (!payload || !payload.jwtToken || !payload.token) {
+    console.log("[" + NAME + "] appTokenLogin 请求体缺少 jwtToken/token，跳过");
+    return;
+  }
+
+  var headers = lowerHeaders($request.headers || {});
+  var referer = headers.referer || "";
+  var actUrl = extractActUrl(referer) || DEFAULT_ACT_URL;
+  var ua = headers["user-agent"] || DEFAULT_UA;
+  var ssoCookie = headers.cookie || "";
+
+  var oldRaw = $persistentStore.read(APP_AUTH_KEY) || "";
+  var oldAuth = safeJson(oldRaw) || {};
+  var changed =
+    oldAuth.jwtToken !== payload.jwtToken || oldAuth.token !== payload.token;
+
+  var auth = {
+    payload: {
+      jwtToken: payload.jwtToken,
+      token: payload.token,
+      provinceCode: payload.provinceCode || "",
+      cityCode: payload.cityCode || "",
+      userCheckId: payload.userCheckId || "",
+      carrierOperator: payload.carrierOperator || "",
+      appVersionCode: payload.appVersionCode || "",
+      took: payload.took != null ? payload.took : 27,
+    },
+    jwtToken: payload.jwtToken,
+    token: payload.token,
+    actUrl: actUrl,
+    ua: ua,
+    loginReferer: referer,
+    updatedAt: new Date().toISOString(),
+  };
+
+  $persistentStore.write(JSON.stringify(auth), APP_AUTH_KEY);
+  if (ssoCookie) {
+    $persistentStore.write(ssoCookie, SSO_COOKIE_KEY);
+  }
+
+  if (changed) {
+    $notification.post(NAME, "SSO 凭据已更新", "后续将自动静默换取签到 Cookie");
+    console.log("[" + NAME + "] SSO 凭据已更新");
+  } else {
+    console.log("[" + NAME + "] SSO 凭据静默刷新（未变化）");
+  }
+}
+
+function captureCookie() {
+  var headers = lowerHeaders($request.headers || {});
+  var cookie = headers.cookie || "";
+  var token = extractToken(cookie);
+  if (!token) return;
+
+  var oldCookie = $persistentStore.read(STORE_KEY) || "";
+  var oldToken = $persistentStore.read(TOKEN_KEY) || extractToken(oldCookie);
+
+  if (cookie !== oldCookie) {
+    $persistentStore.write(cookie, STORE_KEY);
+  }
+  if (token !== oldToken) {
+    $persistentStore.write(token, TOKEN_KEY);
+    console.log("[" + NAME + "] QWHD_SESSION_TOKEN 已刷新");
+  }
+}
+
+function extractActUrl(referer) {
+  if (!referer) return "";
+  var m = String(referer).match(/[?&]actUrl=([^&]+)/);
+  if (!m) return "";
+  try {
+    return decodeURIComponent(m[1]);
+  } catch (e) {
+    return m[1];
+  }
+}
+
+function extractToken(cookie) {
+  if (!cookie) return "";
+  var m = String(cookie).match(/(?:^|;\s*)QWHD_SESSION_TOKEN=([^;]+)/);
+  return m ? decodeURIComponent(m[1].trim()) : "";
+}
+
+function readAppAuth() {
+  var raw = $persistentStore.read(APP_AUTH_KEY) || "";
+  var obj = safeJson(raw);
+  if (obj && obj.payload && obj.payload.jwtToken && obj.payload.token) {
+    return obj;
+  }
+  return null;
+}
+
+function checkin() {
+  var argCookie = resolveArgCookie();
+  var storedCookie = $persistentStore.read(STORE_KEY) || "";
+  var cookie = argCookie || storedCookie;
+  var appAuth = readAppAuth();
+  var debug = [];
+
+  if (!cookie || !extractToken(cookie)) {
+    if (appAuth && !argCookie) {
+      debug.push("no-cookie->sso");
+      renewAndRun(appAuth, debug);
+      return;
+    }
+    notifyResult("❌ 缺少凭据", "请打开一次移动 APP 签到页抓取 SSO 凭据");
+    return;
+  }
+
+  postJson("/user/info", cookie, {}, appAuth && appAuth.ua, function (err, resp) {
+    if (err) {
+      debug.push("info:" + err);
+    } else {
+      var cls = classify(resp.body);
+      debug.push("info:" + cls);
+      if (cls === "invalid" || cls === "html") {
+        if (appAuth && !argCookie) {
+          debug.push("expired->sso");
+          renewAndRun(appAuth, debug);
+          return;
+        }
+        notifyResult("❌ Cookie 失效", "请重新打开移动 APP 签到页");
+        return;
+      }
+    }
+
+    runMarkFlow(cookie, appAuth && appAuth.ua, debug);
+  });
+}
+
+function renewAndRun(appAuth, debug) {
+  renewSession(appAuth, debug, function (err, newCookie) {
+    if (err || !newCookie) {
+      notifyResult(
+        "❌ 自动续期失败",
+        (err || "未获取到新 Cookie") + "，请打开一次移动 APP 签到页"
+      );
+      return;
+    }
+    $persistentStore.write(newCookie, STORE_KEY);
+    var newTok = extractToken(newCookie);
+    if (newTok) $persistentStore.write(newTok, TOKEN_KEY);
+    debug.push("renew:ok");
+    runMarkFlow(newCookie, appAuth.ua, debug);
+  });
+}
+
+function renewSession(appAuth, debug, cb) {
+  var ua = appAuth.ua || DEFAULT_UA;
+  var actUrl = appAuth.actUrl || DEFAULT_ACT_URL;
+  var jar = parseCookieHeader($persistentStore.read(SSO_COOKIE_KEY) || "");
+
+  // Step 1: GET 活动页（禁重定向）拿 qwhd_center_router/yx Cookie 和 SSO login Location
+  httpReq(
+    "get",
+    {
+      url: actUrl,
+      headers: {
+        "User-Agent": ua,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        Cookie: buildCookieHeader(jar),
+      },
+      "auto-redirect": false,
+    },
+    function (err1, res1) {
+      if (err1) {
+        debug.push("sso1:" + err1);
+        cb("活动页请求失败", null);
+        return;
+      }
+      mergeSetCookies(jar, res1.headers);
+      var loc = getHeader(res1.headers, "location");
+      if (!loc) {
+        // 如果活动页直接 200 并下发了 QWHD_SESSION_TOKEN
+        if (jar.QWHD_SESSION_TOKEN) {
+          cb(null, buildCookieHeader(jar));
+          return;
+        }
+        loc =
+          "https://wx.10086.cn/qwhdsso/login?dlwmh=true&actUrl=" +
+          encodeURIComponent(actUrl);
+      }
+      debug.push("sso1:" + res1.status);
+
+      // Step 2: GET /qwhdsso/login 提取一次性 sid
+      httpReq(
+        "get",
+        {
+          url: loc,
+          headers: {
+            "User-Agent": ua,
+            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            Cookie: buildCookieHeader(jar),
+          },
+          "auto-redirect": false,
+        },
+        function (err2, res2) {
+          if (err2) {
+            debug.push("sso2:" + err2);
+            cb("SSO 登录页失败", null);
+            return;
+          }
+          mergeSetCookies(jar, res2.headers);
+          var sidMatch = String(res2.body || "").match(
+            /appTokenLogin\?sid=([A-Za-z0-9_-]+)/
+          );
+          if (!sidMatch) {
+            debug.push("sso2:no-sid");
+            cb("未提取到 sid", null);
+            return;
+          }
+          var sid = sidMatch[1];
+          debug.push("sso2:sid");
+
+          // Step 3: POST /qwhdsso/appTokenLogin?sid=<sid>
+          httpReq(
+            "post",
+            {
+              url: "https://wx.10086.cn/qwhdsso/appTokenLogin?sid=" + encodeURIComponent(sid),
+              headers: {
+                "User-Agent": ua,
+                Accept: "*/*",
+                "Content-Type": "application/json;charset=UTF-8",
+                Origin: "https://wx.10086.cn",
+                Referer: loc,
+                Cookie: buildCookieHeader(jar),
+              },
+              body: JSON.stringify(appAuth.payload),
+              "auto-redirect": false,
+            },
+            function (err3, res3) {
+              if (err3) {
+                debug.push("sso3:" + err3);
+                cb("appTokenLogin 请求失败", null);
+                return;
+              }
+              mergeSetCookies(jar, res3.headers);
+              var j3 = safeJson(res3.body);
+              var nextUrl = j3 && j3.data && j3.data.url ? String(j3.data.url) : "";
+              if (!j3 || !j3.success || !nextUrl) {
+                debug.push("sso3:" + classify(res3.body));
+                cb("APP 登录态可能已过期", null);
+                return;
+              }
+              debug.push("sso3:ok");
+
+              // Step 4: GET data.url 获取全新 Set-Cookie: QWHD_SESSION_TOKEN
+              httpReq(
+                "get",
+                {
+                  url: nextUrl,
+                  headers: {
+                    "User-Agent": ua,
+                    Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    Referer: loc,
+                    Cookie: buildCookieHeader(jar),
+                  },
+                  "auto-redirect": false,
+                },
+                function (err4, res4) {
+                  if (err4) {
+                    debug.push("sso4:" + err4);
+                    cb("换取 Cookie 失败", null);
+                    return;
+                  }
+                  mergeSetCookies(jar, res4.headers);
+                  if (!jar.QWHD_SESSION_TOKEN) {
+                    debug.push("sso4:no-token");
+                    cb("响应未包含 QWHD_SESSION_TOKEN", null);
+                    return;
+                  }
+                  debug.push("sso4:ok");
+                  cb(null, buildCookieHeader(jar));
+                }
+              );
+            }
+          );
+        }
+      );
+    }
+  );
+}
+
+function runMarkFlow(cookie, ua, debug) {
+  var date = todayYmd();
+  var domarkCls = "unknown";
+  var monthCount = "";
+
+  postJson("/mark31/domark", cookie, { date: date }, ua, function (err2, resp2) {
+    if (err2) {
+      domarkCls = "error";
+      debug.push("domark:" + err2);
+    } else {
+      domarkCls = classify(resp2.body);
+      debug.push("domark:" + domarkCls);
+    }
+
+    postJson("/mark31/markstatus", cookie, {}, ua, function (err3, resp3) {
+      if (err3) {
+        debug.push("status:" + err3);
+      } else {
+        monthCount = parseMarkCount(resp3.body);
+        debug.push("days:" + (monthCount || "?"));
+      }
+      notifyCheckin(domarkCls, monthCount, debug);
+    });
+  });
+}
+
+function notifyCheckin(domarkCls, monthCount, debug) {
+  var days = monthCount || "?";
+  var subtitle = "";
+  var body = "";
+
+  if (domarkCls === "success") {
+    subtitle = "✅ 签到成功";
+    body = "本月已签 " + days + " 天";
+  } else if (domarkCls === "already") {
+    subtitle = "✅ 今日已签到";
+    body = "本月已签 " + days + " 天";
+  } else if (domarkCls === "invalid" || domarkCls === "html") {
+    subtitle = "❌ Cookie 失效";
+    body = "请重新打开移动 APP 签到页";
+  } else if (domarkCls === "error") {
+    subtitle = "❌ 签到失败";
+    body = "网络异常，请稍后重试";
+  } else {
+    subtitle = "❌ 签到失败";
+    body = "本月已签 " + days + " 天";
+  }
+
+  console.log("[" + NAME + "] " + subtitle + " | " + body + " | " + debug.join("; "));
+  $notification.post(NAME, subtitle, body);
+  $done();
+}
+
+function notifyResult(subtitle, body) {
+  console.log("[" + NAME + "] " + subtitle + " | " + body);
+  $notification.post(NAME, subtitle, body || "");
+  $done();
+}
+
+function resolveArgCookie() {
+  var arg = readArgument();
+  if (arg && typeof arg === "object" && arg.cookie) {
+    return String(arg.cookie).trim();
+  }
+  if (typeof arg === "string" && arg) {
+    var parsed = parseCookieArgument(arg);
+    if (parsed) return parsed;
+  }
+  return "";
+}
+
+function readArgument() {
+  if (typeof $argument === "undefined" || $argument === null) return "";
+  return $argument;
+}
+
+function parseCookieArgument(raw) {
+  var text = String(raw).trim();
+  if (!text) return "";
+  var obj = safeJson(text);
+  if (obj && obj.cookie) return String(obj.cookie).trim();
+  var m = text.match(/^cookie\s*=\s*([\s\S]+)$/i);
+  if (m) return m[1].trim();
+  if (text.indexOf("QWHD_SESSION_TOKEN") !== -1) return text;
+  return "";
+}
+
+function buildHeaders(cookie, ua) {
+  return {
+    "User-Agent": ua || DEFAULT_UA,
+    Accept: "*/*",
+    "Content-Type": "application/json;charset=UTF-8",
+    Origin: "https://wx.10086.cn",
+    Referer: "https://wx.10086.cn/",
+    "login-check": "1",
+    "x-requested-with": "XMLHttpRequest",
+    Cookie: cookie,
+  };
+}
+
+function lowerHeaders(headers) {
+  var out = {};
+  Object.keys(headers || {}).forEach(function (k) {
+    out[k] = headers[k];
+    out[String(k).toLowerCase()] = headers[k];
+  });
+  return out;
+}
+
+function getHeader(headers, name) {
+  if (!headers) return "";
+  var target = String(name).toLowerCase();
+  var keys = Object.keys(headers);
+  for (var i = 0; i < keys.length; i++) {
+    if (String(keys[i]).toLowerCase() === target) {
+      var v = headers[keys[i]];
+      if (Array.isArray(v)) return v[0] || "";
+      return v == null ? "" : String(v);
+    }
+  }
+  return "";
+}
+
+function parseCookieHeader(str) {
+  var jar = {};
+  if (!str) return jar;
+  String(str)
+    .split(";")
+    .forEach(function (part) {
+      var idx = part.indexOf("=");
+      if (idx <= 0) return;
+      var k = part.slice(0, idx).trim();
+      var v = part.slice(idx + 1).trim();
+      if (k) jar[k] = v;
+    });
+  return jar;
+}
+
+function mergeSetCookies(jar, headers) {
+  if (!headers) return jar;
+  var list = [];
+  Object.keys(headers).forEach(function (k) {
+    if (String(k).toLowerCase() !== "set-cookie") return;
+    var val = headers[k];
+    if (Array.isArray(val)) {
+      list = list.concat(val);
+    } else if (val != null) {
+      // 安全拆分多条逗号拼接的 Set-Cookie（避免误拆 Expires=Mon, 28 Dec...）
+      list = list.concat(String(val).split(/,(?=\s*[^;=,\s]+=[^;,]*)/));
+    }
+  });
+  list.forEach(function (item) {
+    var first = String(item).split(";")[0];
+    var idx = first.indexOf("=");
+    if (idx <= 0) return;
+    var k = first.slice(0, idx).trim();
+    var v = first.slice(idx + 1).trim();
+    if (k && v) jar[k] = v;
+  });
+  return jar;
+}
+
+function buildCookieHeader(jar) {
+  return Object.keys(jar || {})
+    .filter(function (k) {
+      return jar[k] !== "" && jar[k] != null;
+    })
+    .map(function (k) {
+      return k + "=" + jar[k];
+    })
+    .join("; ");
+}
+
+function httpReq(method, opts, cb) {
+  var reqOpts = {
+    url: opts.url,
+    headers: opts.headers || {},
+    timeout: HTTP_TIMEOUT_MS,
+    node: "DIRECT",
+    "auto-redirect": opts["auto-redirect"] !== false,
+  };
+  if (opts.body != null) reqOpts.body = opts.body;
+  var fn = method === "post" ? $httpClient.post : $httpClient.get;
+  fn(reqOpts, function (error, response, data) {
+    if (error) {
+      cb(stringifyErr(error), null);
+      return;
+    }
+    cb(null, {
+      status: (response && response.status) || 0,
+      headers: (response && response.headers) || {},
+      body: data == null ? "" : String(data),
+    });
+  });
+}
+
+function postJson(path, cookie, body, ua, cb) {
+  httpReq(
+    "post",
+    {
+      url: BASE + path,
+      headers: buildHeaders(cookie, ua),
+      body: JSON.stringify(body || {}),
+      "auto-redirect": true,
+    },
+    cb
+  );
+}
+
+function stringifyErr(err) {
+  if (err == null) return "(null)";
+  if (typeof err === "string") return err;
+  if (err.message) return err.message;
+  try {
+    return JSON.stringify(err);
+  } catch (e) {
+    return String(err);
+  }
+}
+
+function todayYmd() {
+  var d = new Date();
+  var m = String(d.getMonth() + 1);
+  if (m.length < 2) m = "0" + m;
+  var day = String(d.getDate());
+  if (day.length < 2) day = "0" + day;
+  return "" + d.getFullYear() + m + day;
+}
+
+function safeJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    return null;
+  }
+}
+
+function classify(body) {
+  var text = body || "";
+  var lower = text.trim().toLowerCase();
+  if (lower.indexOf("<!doctype html") === 0 || lower.indexOf("<html") === 0) return "html";
+
+  var obj = safeJson(text);
+  if (obj) {
+    var code = String(obj.code || obj.retCode || obj.resultCode || "").toUpperCase();
+    var status = String(obj.status || "").toUpperCase();
+    var msg = String(obj.msg || obj.message || obj.retMsg || "");
+    if (
+      status === "HAVE_MARKED" ||
+      msg.indexOf("已签到") !== -1 ||
+      msg.indexOf("今日已签到") !== -1 ||
+      msg.indexOf("无法再次签到") !== -1
+    ) {
+      return "already";
+    }
+    if (code === "SUCCESS" || code === "0" || code === "0000") return "success";
+    var blob = msg + status + code;
+    if (
+      blob.indexOf("登录") !== -1 ||
+      blob.indexOf("失效") !== -1 ||
+      blob.indexOf("过期") !== -1 ||
+      blob.indexOf("鉴权") !== -1 ||
+      blob.indexOf("认证") !== -1 ||
+      blob.indexOf("token") !== -1
+    ) {
+      return "invalid";
+    }
+    if (code || status || msg) return "failed";
+  }
+  if (text.indexOf("已签到") !== -1 || text.indexOf("无法再次签到") !== -1) return "already";
+  if (text.indexOf("SUCCESS") !== -1 || text.indexOf("签到成功") !== -1) return "success";
+  if (text.indexOf("登录") !== -1 || text.indexOf("失效") !== -1 || text.indexOf("过期") !== -1) {
+    return "invalid";
+  }
+  return "unknown";
+}
+
+function parseMarkCount(body) {
+  var obj = safeJson(body);
+  var data = (obj && obj.data) || {};
+  var user = data.userinfo || {};
+  return user.accumulateTimes != null ? String(user.accumulateTimes) : "";
+}
