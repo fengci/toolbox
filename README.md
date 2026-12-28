@@ -42,7 +42,7 @@ https://raw.githubusercontent.com/fengci/toolbox/main/loon/plugins/cmcc_checkin.
 
 ### 3. 什么值得买签到
 
-自动抓取 `user-api.smzdm.com/(checkin|user)` 的 Cookie（仅 `sess` 变化时通知），内置零依赖纯 JS MD5 签名，定时后台直连签到并查询当日奖励。
+自动抓取 `user-api.smzdm.com/(share/app|emoji/group)`（纯 GET，避免 gzip POST 丢体）的 Cookie（仅 `sess` 变化时通知），内置零依赖纯 JS MD5 签名，定时后台直连签到并查询当日奖励。
 
 Raw 链接：
 
