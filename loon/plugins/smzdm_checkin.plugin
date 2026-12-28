@@ -18,8 +18,8 @@ DOMAIN,user-api.smzdm.com,DIRECT
 DOMAIN-SUFFIX,smzdm.com,DIRECT
 
 [Script]
-# 自动抓 Cookie（仅包含 sess 且发生变化时弹一次通知）
-http-request ^https://user-api\.smzdm\.com/(checkin|user) script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/smzdm_checkin.js, tag=什么值得买Cookie, requires-body=false, timeout=10, enable=true
+# 自动抓 Cookie（仅包含 sess 且发生变化时弹一次通知；打开 App /「我的」/ 签到页均可触发）
+http-request ^https://user-api\.smzdm\.com/(checkin|util/init_user|vip|info/core|user) script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/smzdm_checkin.js, tag=什么值得买Cookie, requires-body=false, timeout=10, enable=true
 
 # 定时签到（也可在脚本详情里点「运行」手动执行）
 cron {cronExpr} script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/smzdm_checkin.js, tag=什么值得买签到, timeout=60, argument={cookie}, enable={enabled}
