@@ -1,5 +1,5 @@
 #!name=中国移动签到
-#!desc=默认每天 06:00 自动签到，并在通知中显示签到结果和本月累计天数。首次使用时，请在 Loon 中开启脚本和 MitM，登录中国移动 App 并打开签到页。插件会保存登录凭据，在签到 Cookie 失效时尝试自动续期。
+#!desc=默认每天 06:00 签到，自动领取连签、累签和满签的普通奖励。通知显示本月签到天数、已领奖品和待抽奖提醒。抽奖和用券请在 App 内操作。首次使用时，在 Loon 中开启脚本和 MitM，登录中国移动 App 并打开签到页保存凭据。自动续期失败时，请重新进入签到页。
 #!icon=https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/a9/fe/f0/a9fef059-ed0e-f7af-9b88-d91e6011c45d/AppIcon-0-0-1x_U007epad-0-1-0-sRGB-85-220.png/120x120bb.png
 #!author=fengci
 #!homepage=https://github.com/fengci/toolbox
@@ -25,7 +25,7 @@ http-response ^https://wx\.10086\.cn/qwhdsso/appTokenLogin script-path=https://r
 # 从活动页请求中同步含 QWHD_SESSION_TOKEN 的签到 Cookie
 http-request ^https://wx\.10086\.cn/qwhdhub/ script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/cmcc_checkin.js, tag=中国移动签到Cookie, requires-body=false, timeout=10, enable=true
 
-# 按设定时间提交当日签到并查询本月累计签到天数
+# 按设定时间签到并领取普通奖励，通知中显示签到天数和领取结果
 cron {cronExpr} script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/cmcc_checkin.js, tag=中国移动签到, timeout=60, argument={cookie}, enable={enabled}
 
 [Mitm]

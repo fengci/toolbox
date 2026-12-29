@@ -8,6 +8,7 @@
  *
  * 定时任务优先使用手动填写的 Cookie。留空时使用自动保存的凭据，
  * 在签到 Cookie 缺失或失效时尝试续期。
+ * 签到后读取日历中的待领奖励。普通奖励按任务编号领取，抽奖和奖品使用由用户在 App 内完成。
  */
 
 var NAME = "中国移动签到";
@@ -371,7 +372,7 @@ function renewSession(appAuth, debug, cb) {
 function runMarkFlow(cookie, ua, debug) {
   var date = todayYmd();
   var domarkCls = "unknown";
-  var monthCount = "";
+  var rewards = [];
 
   postJson("/mark31/domark", cookie, { date: date }, ua, function (err2, resp2) {
     if (err2) {
@@ -380,22 +381,91 @@ function runMarkFlow(cookie, ua, debug) {
     } else {
       domarkCls = classify(resp2.body);
       debug.push("domark:" + domarkCls);
+      var result = safeJson(resp2.body);
+      var daily = result && result.data && result.data.markPrize;
+      if (domarkCls === "success" && daily && daily.prizeName) {
+        rewards.push("日签获得「" + daily.prizeName + "」");
+      }
     }
 
-    // 通知中的累计天数来自签到日历，签到结果来自本次提交。
-    postJson("/mark31/markstatus", cookie, {}, ua, function (err3, resp3) {
-      if (err3) {
-        debug.push("status:" + err3);
-      } else {
-        monthCount = parseMarkCount(resp3.body);
-        debug.push("days:" + (monthCount || "?"));
+    // 日签直发奖品与连签、累签、满签任务独立结算。再次运行时以日历当前的待领列表为准。
+    readCalendar(cookie, ua, function (calendar) {
+      var user = calendar && calendar.userinfo;
+      var days = user && user.accumulateTimes != null ? String(user.accumulateTimes) : "";
+      function finish() {
+        notifyCheckin(domarkCls, days, debug, rewards);
       }
-      notifyCheckin(domarkCls, monthCount, debug);
+      if (domarkCls !== "success" && domarkCls !== "already") return finish();
+      if (!calendar || !Array.isArray(calendar.taskAwardChance)) {
+        rewards.push("待领奖励未确认，请查看签到页");
+        return finish();
+      }
+      claimTaskAwards(cookie, ua, calendar.taskAwardChance, rewards, finish);
     });
   });
 }
 
-function notifyCheckin(domarkCls, monthCount, debug) {
+function readCalendar(cookie, ua, cb) {
+  postJson("/mark31/markstatus", cookie, {}, ua, function (err, resp) {
+    var result = !err && resp.status === 200 && safeJson(resp.body);
+    cb(result && result.code === "SUCCESS" && result.success !== false ? result.data : null);
+  });
+}
+
+function claimTaskAwards(cookie, ua, tasks, rewards, done) {
+  var ids = [];
+  var lottery = false;
+  tasks.forEach(function (task) {
+    if (!task || ["continue", "accumulate", "fullmark"].indexOf(task.taskType) < 0) return;
+    if (String(task.prizeType) === "2" || task.lottery === true) {
+      lottery = true;
+      return;
+    }
+    if (String(task.prizeType) !== "1" || (task.lottery != null && task.lottery !== false)) return;
+    var id = String(task.id);
+    if (/^[1-9]\d*$/.test(id) && ids.indexOf(id) < 0) ids.push(id);
+  });
+  if (lottery) rewards.push("有抽奖机会，请在 App 签到页参与");
+  if (!ids.length) return done();
+
+  // 每个任务只提交一次。响应超时也不重发，统一通过最新日历核对领取结果。
+  var results = [];
+  function next() {
+    if (results.length < ids.length) {
+      postJson("/mark31/taskAward/" + ids[results.length], cookie, {}, ua, function (err, resp) {
+        results.push(!err && resp.status === 200 ? safeJson(resp.body) : null);
+        next();
+      });
+      return;
+    }
+    readCalendar(cookie, ua, function (calendar) {
+      var pending = calendar && calendar.taskAwardChance;
+      results.forEach(function (result, index) {
+        rewards.push(awardMessage(result, ids[index], pending));
+      });
+      done();
+    });
+  }
+  next();
+}
+
+function awardMessage(result, id, pending) {
+  var status = result && result.status;
+  if (status === "PRIZE_NO_STOCK") return "签到奖励已抢完";
+  if (status === "NO_MATCHED_PRIZE" || status === "NOT_WON") return "本次未获得任务奖励";
+
+  var name = result && result.data && result.data.prizeName;
+  var confirmed = name && result.code === "SUCCESS" && result.success !== false &&
+    status !== "PRIZE_ISSUE_FAILED" && status !== "PRIZE_NO_CONFIG" && status !== "NET_ERROR";
+  if (confirmed && Array.isArray(pending) && !pending.some(function (task) {
+    return task && String(task.id) === id;
+  })) {
+    return "已领取「" + name + "」";
+  }
+  return "领取结果未确认，请查看 App 内的「我的奖品」";
+}
+
+function notifyCheckin(domarkCls, monthCount, debug, rewards) {
   var days = monthCount || "?";
   var subtitle = "";
   var body = "";
@@ -417,6 +487,7 @@ function notifyCheckin(domarkCls, monthCount, debug) {
     body = "本月已签 " + days + " 天";
   }
 
+  if (rewards.length) body += "\n" + rewards.join("\n");
   console.log("[" + NAME + "] " + subtitle + " | " + body + " | " + debug.join("; "));
   $notification.post(NAME, subtitle, body);
   $done();
@@ -618,6 +689,7 @@ function classify(body) {
     var msg = String(obj.msg || obj.message || obj.retMsg || "");
     if (
       status === "HAVE_MARKED" ||
+      status === "TODAY_MARKED" ||
       msg.indexOf("已签到") !== -1 ||
       msg.indexOf("今日已签到") !== -1 ||
       msg.indexOf("无法再次签到") !== -1
@@ -644,11 +716,4 @@ function classify(body) {
     return "invalid";
   }
   return "unknown";
-}
-
-function parseMarkCount(body) {
-  var obj = safeJson(body);
-  var data = (obj && obj.data) || {};
-  var user = data.userinfo || {};
-  return user.accumulateTimes != null ? String(user.accumulateTimes) : "";
 }
