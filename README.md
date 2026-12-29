@@ -30,9 +30,11 @@ Raw 链接：
 https://raw.githubusercontent.com/fengci/toolbox/main/loon/plugins/FanQieNovel_Clean.lpx
 ```
 
-### 2. 中国移动签到（自动静默换票续期）
+### 2. 中国移动签到
 
-自动抓取 `wx.10086.cn/qwhdsso/appTokenLogin` 的 APP 登录凭据，在 30 分钟短效的 `QWHD_SESSION_TOKEN` 失效时自动完成 4 步 SSO 换票续期并完成签到。
+默认每天 06:00 自动签到，并在通知中显示签到结果和本月累计天数。可在插件设置中调整签到时间。
+
+首次使用时，请在 Loon 中开启脚本和 MitM，登录中国移动 App 并打开签到页。插件会保存签到 Cookie 和 SSO 凭据。签到 Cookie 失效时，插件会尝试自动续期。若提示续期失败，请重新进入 App 签到页更新凭据。
 
 Raw 链接：
 
@@ -42,7 +44,7 @@ https://raw.githubusercontent.com/fengci/toolbox/main/loon/plugins/cmcc_checkin.
 
 ### 3. 什么值得买签到
 
-自动抓取 `user-api.smzdm.com/(share/app|emoji/group)`（纯 GET，避免 gzip POST 丢体）的 Cookie（仅 `sess` 变化时通知），内置零依赖纯 JS MD5 签名，定时后台直连签到并查询当日奖励。
+默认每天 06:00 自动签到并查询当日奖励。首次使用时，请打开什么值得买 App 并进入「我的」或签到页。插件会自动保存 Cookie，在登录会话变化时发送通知。
 
 Raw 链接：
 

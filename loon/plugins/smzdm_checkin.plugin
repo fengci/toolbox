@@ -1,5 +1,5 @@
 #!name=什么值得买签到
-#!desc=什么值得买每日签到 + 领奖励。打开 App 自动抓 Cookie（仅 sess 变化时通知），定时后台直连签到。
+#!desc=默认每天 06:00 自动签到并查询当日奖励。首次使用时，请打开什么值得买 App 并进入「我的」或签到页，插件会自动保存 Cookie。
 #!author=fengci
 #!homepage=https://github.com/fengci/toolbox
 #!tag=签到,什么值得买
@@ -7,10 +7,10 @@
 [Argument]
 cookie = input,"",tag=Cookie,desc=可选。完整 Cookie（需含 sess）。留空则使用自动抓取的值
 enabled = switch,true,tag=启用签到
-cronExpr = input,"15 8 * * *",tag=定时表达式,desc=默认每天 8:15
+cronExpr = input,"0 6 * * *",tag=签到时间,desc=使用五段式 Cron 表达式，默认每天 06:00。
 
 [General]
-# Fake-IP 下必须走真实 IP，否则 $httpClient 直连会超时
+# 签到和奖励接口使用真实 IP 直连
 real-ip = user-api.smzdm.com,*.smzdm.com
 
 [Rule]
@@ -18,7 +18,7 @@ DOMAIN,user-api.smzdm.com,DIRECT
 DOMAIN-SUFFIX,smzdm.com,DIRECT
 
 [Script]
-# 自动抓 Cookie（仅监听无请求体的 GET 接口，避免 Loon script hook 对 gzip POST 请求体丢包导致 sign param not enough）
+# 从分享和用户信息请求中同步含 sess 的签到 Cookie
 http-request ^https://user-api\.smzdm\.com/(share/app|emoji/group) script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/smzdm_checkin.js, tag=什么值得买Cookie, requires-body=false, timeout=10, enable=true
 
 # 定时签到（也可在脚本详情里点「运行」手动执行）

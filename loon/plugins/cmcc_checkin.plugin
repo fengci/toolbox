@@ -1,16 +1,17 @@
 #!name=中国移动签到
-#!desc=移动营业厅每日签到（支持抓 APP SSO 凭据并在 QWHD_SESSION_TOKEN 过期时自动静默换票续期）
+#!desc=默认每天 06:00 自动签到，并在通知中显示签到结果和本月累计天数。首次使用时，请在 Loon 中开启脚本和 MitM，登录中国移动 App 并打开签到页。插件会保存登录凭据，在签到 Cookie 失效时尝试自动续期。
+#!icon=https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/a9/fe/f0/a9fef059-ed0e-f7af-9b88-d91e6011c45d/AppIcon-0-0-1x_U007epad-0-1-0-sRGB-85-220.png/120x120bb.png
 #!author=fengci
 #!homepage=https://github.com/fengci/toolbox
 #!tag=签到,中国移动
 
 [Argument]
-cookie = input,"",tag=Cookie,desc=可选。完整 Cookie（需含 QWHD_SESSION_TOKEN）。留空则使用自动抓取的值及自动换票续期
-enabled = switch,true,tag=启用签到
-cronExpr = input,"10 8 * * *",tag=定时表达式,desc=默认每天 8:10
+cookie = input,"",tag=签到 Cookie,desc=留空时，插件使用 App 凭据自动续期。手动填写的 Cookie 需包含 QWHD_SESSION_TOKEN，过期后请手动更新。
+enabled = switch,true,tag=启用定时签到
+cronExpr = input,"0 6 * * *",tag=签到时间,desc=使用五段式 Cron 表达式，默认每天 06:00。
 
 [General]
-# Fake-IP 下必须走真实 IP，否则 $httpClient 直连会超时
+# 中国移动的活动页和签到接口使用真实 IP 直连
 real-ip = wx.10086.cn,*.10086.cn
 
 [Rule]
@@ -18,13 +19,13 @@ DOMAIN,wx.10086.cn,DIRECT
 DOMAIN-SUFFIX,10086.cn,DIRECT
 
 [Script]
-# 自动抓 APP -> H5 SSO 换票凭据（用于后续自动续期 30 分钟短效的 QWHD_SESSION_TOKEN）
-http-request ^https://wx\.10086\.cn/qwhdsso/appTokenLogin script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/cmcc_checkin.js, tag=中国移动SSO凭据, requires-body=true, timeout=10, enable=true
+# 签到页登录成功后，保存 App 提供的 token 和服务端签发的 JWT
+http-response ^https://wx\.10086\.cn/qwhdsso/appTokenLogin script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/cmcc_checkin.js, tag=中国移动SSO凭据, requires-body=true, timeout=10, enable=true
 
-# 自动抓 H5 Cookie（静默刷新；仅 TOKEN 变化时弹一次通知）
+# 从活动页请求中同步含 QWHD_SESSION_TOKEN 的签到 Cookie
 http-request ^https://wx\.10086\.cn/qwhdhub/ script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/cmcc_checkin.js, tag=中国移动签到Cookie, requires-body=false, timeout=10, enable=true
 
-# 定时签到（也可在脚本详情里点「运行」手动执行）
+# 按设定时间提交当日签到并查询本月累计签到天数
 cron {cronExpr} script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/cmcc_checkin.js, tag=中国移动签到, timeout=60, argument={cookie}, enable={enabled}
 
 [Mitm]

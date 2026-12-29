@@ -1,19 +1,13 @@
 /**
- * 中国移动 APP / 移动营业厅每日签到（Loon）
+ * 中国移动每日签到（Loon）
  * https://github.com/fengci/toolbox
  *
- * 特性：
- * - 自动抓取 /qwhdsso/appTokenLogin 的 APP 长期登录态凭据（jwtToken + token）
- * - 当 30 分钟短效的 QWHD_SESSION_TOKEN 失效时，自动走 4 步 SSO 静默换票续期：
- *   1) GET  actUrl (auto-redirect=false) -> 取 302 Location + qwhd_center_router/yx Cookie
- *   2) GET  /qwhdsso/login?...           -> 从内联 JS 提取一次性 sid
- *   3) POST /qwhdsso/appTokenLogin?sid=  -> 换取 data.url（含 &token=<sid>）
- *   4) GET  data.url (auto-redirect=false)-> 读取全新 Set-Cookie: QWHD_SESSION_TOKEN
- * - 兼容直接传入完整 Cookie 或手动抓取的 QWHD_SESSION_TOKEN
+ * 在中国移动 App 内打开签到页时，脚本会保存两类凭据。
+ * - 签到 Cookie 中的 QWHD_SESSION_TOKEN 用于提交签到和查询本月记录。
+ * - App 提供的 token 和签到页保存的 jwtToken 用于通过 SSO 换取新的签到 Cookie。
  *
- * 依据 Loon 官方文档：
- * - $httpClient.timeout 单位是毫秒（默认 5000）
- * - 指定直连用 node: "DIRECT"
+ * 定时任务优先使用手动填写的 Cookie。留空时使用自动保存的凭据，
+ * 在签到 Cookie 缺失或失效时尝试续期。
  */
 
 var NAME = "中国移动签到";
@@ -52,13 +46,30 @@ function handleCapture() {
   $done({});
 }
 
+function parseLoginResponse(body) {
+  var result = safeJson(body);
+  if (!result || result.success !== true || !result.data || !result.data.url) return null;
+  return {
+    url: String(result.data.url),
+    jwt: typeof result.data.jwt === "string" ? result.data.jwt : "",
+  };
+}
+
 function captureAppAuth() {
   var bodyStr = $request.body ? String($request.body) : "";
   var payload = safeJson(bodyStr);
-  if (!payload || !payload.jwtToken || !payload.token) {
-    console.log("[" + NAME + "] appTokenLogin 请求体缺少 jwtToken/token，跳过");
+  if (!payload || !payload.token) {
+    console.log("[" + NAME + "] appTokenLogin 请求体缺少 APP token，跳过");
     return;
   }
+
+  // 签到页将本次登录返回的 data.jwt 作为下次请求的 jwtToken。
+  if (typeof $response !== "undefined" && $response) {
+    var login = parseLoginResponse($response.body);
+    if (!login) return;
+    if (login.jwt) payload.jwtToken = login.jwt;
+  }
+  if (!payload.jwtToken) return;
 
   var headers = lowerHeaders($request.headers || {});
   var referer = headers.referer || "";
@@ -90,7 +101,10 @@ function captureAppAuth() {
     updatedAt: new Date().toISOString(),
   };
 
-  $persistentStore.write(JSON.stringify(auth), APP_AUTH_KEY);
+  if (!$persistentStore.write(JSON.stringify(auth), APP_AUTH_KEY)) {
+    console.log("[" + NAME + "] SSO 凭据保存失败");
+    return;
+  }
   if (ssoCookie) {
     $persistentStore.write(ssoCookie, SSO_COOKIE_KEY);
   }
@@ -186,13 +200,30 @@ function checkin() {
 }
 
 function renewAndRun(appAuth, debug) {
-  renewSession(appAuth, debug, function (err, newCookie) {
+  renewSession(appAuth, debug, function (err, newCookie, jwt) {
     if (err || !newCookie) {
       notifyResult(
         "❌ 自动续期失败",
         (err || "未获取到新 Cookie") + "，请打开一次移动 APP 签到页"
       );
       return;
+    }
+    // 只有当前登录会话与发起换票时一致，才能保存新凭据并签到。
+    var current = readAppAuth();
+    if (
+      !current || current.updatedAt !== appAuth.updatedAt ||
+      current.payload.token !== appAuth.payload.token ||
+      current.payload.jwtToken !== appAuth.payload.jwtToken
+    ) {
+      notifyResult("签到已暂停", "换票期间 SSO 凭据已变化，请重新运行签到");
+      return;
+    }
+    if (jwt && jwt !== current.payload.jwtToken) {
+      current.jwtToken = jwt;
+      current.payload.jwtToken = jwt;
+      if (!$persistentStore.write(JSON.stringify(current), APP_AUTH_KEY)) {
+        debug.push("JWT 保存失败");
+      }
     }
     $persistentStore.write(newCookie, STORE_KEY);
     var newTok = extractToken(newCookie);
@@ -207,7 +238,7 @@ function renewSession(appAuth, debug, cb) {
   var actUrl = appAuth.actUrl || DEFAULT_ACT_URL;
   var jar = parseCookieHeader($persistentStore.read(SSO_COOKIE_KEY) || "");
 
-  // Step 1: GET 活动页（禁重定向）拿 qwhd_center_router/yx Cookie 和 SSO login Location
+  // 访问活动页，读取路由 Cookie 和指向 SSO 登录页的跳转地址。
   httpReq(
     "get",
     {
@@ -228,7 +259,7 @@ function renewSession(appAuth, debug, cb) {
       mergeSetCookies(jar, res1.headers);
       var loc = getHeader(res1.headers, "location");
       if (!loc) {
-        // 如果活动页直接 200 并下发了 QWHD_SESSION_TOKEN
+        // 活动页也可以直接下发签到 Cookie。
         if (jar.QWHD_SESSION_TOKEN) {
           cb(null, buildCookieHeader(jar));
           return;
@@ -239,7 +270,7 @@ function renewSession(appAuth, debug, cb) {
       }
       debug.push("sso1:" + res1.status);
 
-      // Step 2: GET /qwhdsso/login 提取一次性 sid
+      // 登录页的内嵌脚本包含本次换票使用的一次性 sid。
       httpReq(
         "get",
         {
@@ -269,7 +300,7 @@ function renewSession(appAuth, debug, cb) {
           var sid = sidMatch[1];
           debug.push("sso2:sid");
 
-          // Step 3: POST /qwhdsso/appTokenLogin?sid=<sid>
+          // 使用 sid 和已保存的登录凭据换取活动页跳转地址及 JWT。
           httpReq(
             "post",
             {
@@ -292,20 +323,19 @@ function renewSession(appAuth, debug, cb) {
                 return;
               }
               mergeSetCookies(jar, res3.headers);
-              var j3 = safeJson(res3.body);
-              var nextUrl = j3 && j3.data && j3.data.url ? String(j3.data.url) : "";
-              if (!j3 || !j3.success || !nextUrl) {
+              var login = parseLoginResponse(res3.body);
+              if (!login) {
                 debug.push("sso3:" + classify(res3.body));
-                cb("APP 登录态可能已过期", null);
+                cb("签到页 SSO 换票失败", null);
                 return;
               }
               debug.push("sso3:ok");
 
-              // Step 4: GET data.url 获取全新 Set-Cookie: QWHD_SESSION_TOKEN
+              // 访问跳转地址，从响应的 Set-Cookie 中读取签到会话。
               httpReq(
                 "get",
                 {
-                  url: nextUrl,
+                  url: login.url,
                   headers: {
                     "User-Agent": ua,
                     Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -327,7 +357,7 @@ function renewSession(appAuth, debug, cb) {
                     return;
                   }
                   debug.push("sso4:ok");
-                  cb(null, buildCookieHeader(jar));
+                  cb(null, buildCookieHeader(jar), login.jwt);
                 }
               );
             }
@@ -352,6 +382,7 @@ function runMarkFlow(cookie, ua, debug) {
       debug.push("domark:" + domarkCls);
     }
 
+    // 通知中的累计天数来自签到日历，签到结果来自本次提交。
     postJson("/mark31/markstatus", cookie, {}, ua, function (err3, resp3) {
       if (err3) {
         debug.push("status:" + err3);
@@ -485,7 +516,7 @@ function mergeSetCookies(jar, headers) {
     if (Array.isArray(val)) {
       list = list.concat(val);
     } else if (val != null) {
-      // 安全拆分多条逗号拼接的 Set-Cookie（避免误拆 Expires=Mon, 28 Dec...）
+      // Expires 日期中也含有逗号，只在下一个 Cookie 名称前拆分。
       list = list.concat(String(val).split(/,(?=\s*[^;=,\s]+=[^;,]*)/));
     }
   });
