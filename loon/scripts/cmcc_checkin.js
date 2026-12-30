@@ -8,7 +8,7 @@
  *
  * 定时任务优先使用手动填写的 Cookie。留空时使用自动保存的凭据，
  * 在签到 Cookie 缺失或失效时尝试续期。
- * 签到后读取日历中的待领奖励。普通奖励按任务编号领取，抽奖和奖品使用由用户在 App 内完成。
+ * 签到后按日历中的任务编号领取普通奖励并参与抽奖，奖品由用户在 App 内使用。
  */
 
 var NAME = "中国移动签到";
@@ -413,35 +413,33 @@ function readCalendar(cookie, ua, cb) {
 }
 
 function claimTaskAwards(cookie, ua, tasks, rewards, done) {
-  var ids = [];
-  var lottery = false;
+  // 签到日历中的普通奖励和抽奖机会使用同一领取接口，任务编号由服务端下发。
+  var queue = [];
   tasks.forEach(function (task) {
     if (!task || ["continue", "accumulate", "fullmark"].indexOf(task.taskType) < 0) return;
-    if (String(task.prizeType) === "2" || task.lottery === true) {
-      lottery = true;
-      return;
-    }
-    if (String(task.prizeType) !== "1" || (task.lottery != null && task.lottery !== false)) return;
+    var type = String(task.prizeType);
+    if (type !== "1" && type !== "2") return;
     var id = String(task.id);
-    if (/^[1-9]\d*$/.test(id) && ids.indexOf(id) < 0) ids.push(id);
+    if (!/^[1-9]\d*$/.test(id) || queue.some(function (item) { return item.id === id; })) return;
+    queue.push({ id: id, lottery: type === "2" || task.lottery === true });
   });
-  if (lottery) rewards.push("有抽奖机会，请在 App 签到页参与");
-  if (!ids.length) return done();
+  if (!queue.length) return done();
 
   // 每个任务只提交一次。响应超时也不重发，统一通过最新日历核对领取结果。
-  var results = [];
+  var index = 0;
   function next() {
-    if (results.length < ids.length) {
-      postJson("/mark31/taskAward/" + ids[results.length], cookie, {}, ua, function (err, resp) {
-        results.push(!err && resp.status === 200 ? safeJson(resp.body) : null);
+    if (index < queue.length) {
+      var item = queue[index++];
+      postJson("/mark31/taskAward/" + item.id, cookie, {}, ua, function (err, resp) {
+        item.result = !err && resp.status === 200 ? safeJson(resp.body) : null;
         next();
       });
       return;
     }
     readCalendar(cookie, ua, function (calendar) {
       var pending = calendar && calendar.taskAwardChance;
-      results.forEach(function (result, index) {
-        rewards.push(awardMessage(result, ids[index], pending));
+      queue.forEach(function (item) {
+        rewards.push(awardMessage(item, pending));
       });
       done();
     });
@@ -449,20 +447,23 @@ function claimTaskAwards(cookie, ua, tasks, rewards, done) {
   next();
 }
 
-function awardMessage(result, id, pending) {
+function awardMessage(item, pending) {
+  var result = item.result;
   var status = result && result.status;
-  if (status === "PRIZE_NO_STOCK") return "签到奖励已抢完";
-  if (status === "NO_MATCHED_PRIZE" || status === "NOT_WON") return "本次未获得任务奖励";
+  if (status === "PRIZE_NO_STOCK") return item.lottery ? "抽奖奖品已抢完" : "签到奖励已抢完";
+  if (status === "NO_MATCHED_PRIZE" || status === "NOT_WON") {
+    return item.lottery ? "本次抽奖未中奖" : "本次未获得任务奖励";
+  }
 
   var name = result && result.data && result.data.prizeName;
   var confirmed = name && result.code === "SUCCESS" && result.success !== false &&
     status !== "PRIZE_ISSUE_FAILED" && status !== "PRIZE_NO_CONFIG" && status !== "NET_ERROR";
   if (confirmed && Array.isArray(pending) && !pending.some(function (task) {
-    return task && String(task.id) === id;
+    return task && String(task.id) === item.id;
   })) {
-    return "已领取「" + name + "」";
+    return (item.lottery ? "抽奖获得" : "已领取") + "「" + name + "」";
   }
-  return "领取结果未确认，请查看 App 内的「我的奖品」";
+  return (item.lottery ? "抽奖" : "领取") + "结果未确认，请查看 App 内的「我的奖品」";
 }
 
 function notifyCheckin(domarkCls, monthCount, debug, rewards) {
