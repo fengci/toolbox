@@ -1,5 +1,5 @@
 #!name=中国移动签到
-#!desc=默认每天 06:00 签到，自动领取连签、累签和满签的普通奖励并参与签到抽奖。通知显示本月签到天数、领取结果和抽奖结果。奖品激活和用券请在 App 内操作。首次使用时，在 Loon 中开启脚本和 MitM，登录中国移动 App 并打开签到页保存凭据。自动续期失败时，请重新进入签到页。
+#!desc=默认每天 06:00 签到，自动领取连签、累签和满签奖励并参与抽奖。首次使用请开启脚本和 MitM，在中国移动 App 内打开签到页。可选后台续期，每 20 分钟查询一次登录状态。若服务端要求重新登录，请再次打开签到页。奖品激活和用券请在 App 内操作。
 #!icon=https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/a9/fe/f0/a9fef059-ed0e-f7af-9b88-d91e6011c45d/AppIcon-0-0-1x_U007epad-0-1-0-sRGB-85-220.png/120x120bb.png
 #!author=fengci
 #!homepage=https://github.com/fengci/toolbox
@@ -8,6 +8,7 @@
 [Argument]
 cookie = input,"",tag=签到 Cookie,desc=留空时，插件使用 App 凭据自动续期。手动填写的 Cookie 需包含 QWHD_SESSION_TOKEN，过期后请手动更新。
 enabled = switch,true,tag=启用定时签到
+keepAlive = switch,false,tag=后台续期,desc=每 20 分钟查询一次签到登录状态，每天最多 72 次。仅在启用定时签到且未手填 Cookie 时生效。登录失效后暂停，日签时尝试 SSO 换票。
 cronExpr = input,"0 6 * * *",tag=签到时间,desc=使用五段式 Cron 表达式，默认每天 06:00。
 
 [General]
@@ -27,6 +28,9 @@ http-request ^https://wx\.10086\.cn/qwhdhub/ script-path=https://raw.githubuserc
 
 # 按设定时间签到、领取普通奖励并参与签到抽奖，随后查询日历核对结果
 cron {cronExpr} script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/cmcc_checkin.js, tag=中国移动签到, timeout=60, argument={cookie}, enable={enabled}
+
+# 在每小时的第 7、27、47 分钟检查会话，独立于签到和领奖。
+cron "7,27,47 * * * *" script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/cmcc_session.js, tag=中国移动签到续期, timeout=20, argument="keep:{enabled}:{cookie}", enable={keepAlive}
 
 [Mitm]
 hostname = wx.10086.cn

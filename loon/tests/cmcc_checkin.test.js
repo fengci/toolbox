@@ -5,6 +5,169 @@ const { join } = require('node:path');
 const { runInNewContext } = require('node:vm');
 
 const source = readFileSync(join(__dirname, '../scripts/cmcc_checkin.js'), 'utf8');
+const sessionSource = () => readFileSync(join(__dirname, '../scripts/cmcc_session.js'), 'utf8');
+const storeKey = 'CMCC_QWHD_COOKIE';
+const tokenKey = 'CMCC_QWHD_TOKEN';
+const stateKey = 'CMCC_QWHD_SESSION_STATE';
+const initialCookie = 'qwhd_center_router=A; QWHD_SESSION_TOKEN=old; yx=test';
+const rotated = 'QWHD_SESSION_TOKEN=new; Max-Age=1800; Path=/; HttpOnly';
+
+function simulate(script, { argument, store = { [storeKey]: initialCookie }, request, replies = [] } = {}) {
+  const calls = [], notes = [], logs = [];
+  let done = 0;
+  runInNewContext(script, {
+    $argument: argument, $request: request,
+    $persistentStore: { read: k => store[k] || '', write: (v, k) => { store[k] = v; return true; } },
+    $httpClient: {
+      post(options, cb) {
+        calls.push(options);
+        const respond = replies.shift();
+        assert.ok(respond, '未预期的请求 ' + options.url);
+        const { error, status = 200, headers = {}, body = { code: 'SUCCESS', success: true } } =
+          typeof respond === 'function' ? respond(store) : respond;
+        cb(error, { status, headers }, typeof body === 'string' ? body : JSON.stringify(body));
+      },
+    },
+    console: { log: s => logs.push(s) },
+    $notification: { post: (_, title, body) => notes.push({ title, body }) },
+    $done: () => done++,
+  });
+  assert.equal(done, 1);
+  return { calls, notes, store, logs };
+}
+
+test('用户信息接口换发会话时，签到与日历使用新 Cookie', () => {
+  const { calls, store } = simulate(source, { replies: [
+    { headers: { 'Set-Cookie': [rotated, 'qwhd_center_router=B; Path=/'] } },
+    { body: { code: 'TODAY_MARKED', status: 'TODAY_MARKED' } }, { body: calendar() },
+  ] });
+  assert.equal(calls.length, 3);
+  assert.equal(store[tokenKey], 'new');
+  for (const req of calls.slice(1)) {
+    assert.equal(req.headers.Cookie, store[storeKey]);
+    assert.match(req.headers.Cookie, /QWHD_SESSION_TOKEN=new/);
+    assert.match(req.headers.Cookie, /qwhd_center_router=B/);
+  }
+});
+
+test('后台续期只查询一次用户信息，并保存服务器换发的 Cookie', () => {
+  const { calls, notes, store, logs } = simulate(sessionSource(), { argument: 'keep:true:', replies: [
+    { headers: { 'set-cookie': 'qwhd_center_router=B; Expires=Wed, 01 Jan 2031 00:00:00 GMT, ' + rotated } },
+  ] });
+  assert.deepEqual(calls.map(r => r.url), ['https://wx.10086.cn/qwhdhub/api/mark/user/info']);
+  assert.equal(calls[0]['auto-redirect'], false);
+  assert.equal(calls[0].body, '{}');
+  assert.equal(notes.length, 0);
+  assert.equal(store[tokenKey], 'new');
+  assert.match(store[storeKey], /QWHD_SESSION_TOKEN=new/);
+  assert.match(store[storeKey], /qwhd_center_router=B/);
+  assert.doesNotMatch(store[storeKey], /Expires|HttpOnly|Path=|Max-Age/);
+  assert.doesNotMatch(logs.join(' '), /QWHD_SESSION_TOKEN|old|new/);
+});
+
+test('定时签到关闭、手动 Cookie、空凭据和未知参数均不续期', () => {
+  for (const argument of ['keep:false:', 'keep:true:QWHD_SESSION_TOKEN=manual', '', undefined]) {
+    assert.equal(simulate(sessionSource(), { argument }).calls.length, 0);
+  }
+  assert.equal(simulate(sessionSource(), { argument: 'keep:true:', store: {} }).calls.length, 0);
+});
+
+test('登录失效后暂停后台请求，App 同步新会话后可继续续期', () => {
+  for (const reply of [{ body: { code: 'GOTO_LOGIN' } }, { status: 401 },
+    { body: { code: 'FAILED', status: 'GOTO_LOGIN' } },
+    { status: 302, headers: { location: 'https://wx.10086.cn/qwhdsso/login?actUrl=demo' } },
+    { headers: { 'Set-Cookie': 'QWHD_SESSION_TOKEN=; Max-Age=0' } }]) {
+    const argument = 'keep:true:';
+    const { store, notes } = simulate(sessionSource(), { argument, replies: [reply] });
+    assert.equal(notes.length, 0);
+    assert.equal(store[storeKey], initialCookie);
+    assert.equal(simulate(sessionSource(), { argument, store }).calls.length, 0);
+    simulate(source, { store, request: { url: 'https://wx.10086.cn/qwhdhub/api/mark/user/info',
+      headers: { Cookie: 'QWHD_SESSION_TOKEN=fresh' } } });
+    assert.equal(simulate(sessionSource(), { argument, store, replies: [{}] }).calls.length, 1);
+  }
+});
+
+test('服务器延长原 Cookie 时无需变更令牌，仍记录续期成功时间', () => {
+  const before = Date.now();
+  const { store } = simulate(sessionSource(), { argument: 'keep:1:', replies: [
+    { headers: { 'Set-Cookie': ['QWHD_SESSION_TOKEN=old; Max-Age=1800', 'unrelated=abc'] } },
+  ] });
+  assert.ok(Number(store[stateKey]) >= before);
+  assert.equal(store[tokenKey], 'old');
+  assert.doesNotMatch(store[storeKey], /unrelated/);
+});
+
+test('手动 Cookie 仅在当前签到调用链内轮换', () => {
+  const { calls, store } = simulate(source, { argument: 'QWHD_SESSION_TOKEN=manual', replies: [
+    { headers: { 'Set-Cookie': rotated } }, { body: mark }, { body: calendar() },
+  ] });
+  assert.equal(calls[1].headers.Cookie, 'QWHD_SESSION_TOKEN=new');
+  assert.equal(store[storeKey], initialCookie);
+});
+
+test('日签查状态期间 App 切换了账号时不继续签到', () => {
+  const { calls, store, notes } = simulate(source, { replies: [s => {
+    s[storeKey] = 'QWHD_SESSION_TOKEN=another';
+    return { headers: { 'Set-Cookie': rotated } };
+  }] });
+  assert.equal(calls.length, 1);
+  assert.match(notes[0].title, /暂停/);
+  assert.equal(store[storeKey], 'QWHD_SESSION_TOKEN=another');
+});
+
+test('会话失效时日签只换票一次，使用服务端的新会话并恢复续期', () => {
+  const store = {
+    [storeKey]: initialCookie, [stateKey]: 'paused',
+    CMCC_QWHD_APP_AUTH: JSON.stringify({ payload: { token: 'test-app', jwtToken: 'test-jwt' } }),
+    CMCC_QWHD_SSO_COOKIE: initialCookie,
+  };
+  const trace = [];
+  const http = (req, cb) => {
+    const path = new URL(req.url).pathname.split('/').pop();
+    trace.push(path);
+    if (path === 'info') return cb(null, { status: 200 }, '{"code":"GOTO_LOGIN"}');
+    if (trace.length === 2) {
+      assert.doesNotMatch(req.headers.Cookie, /QWHD_SESSION_TOKEN/);
+      return cb(null, { status: 302, headers: { Location: 'https://wx.10086.cn/qwhdsso/login' } }, '');
+    }
+    if (path === 'login') return cb(null, { status: 200 }, 'appTokenLogin?sid=mock');
+    if (path === 'appTokenLogin') return cb(null, { status: 200 }, JSON.stringify({
+      success: true, data: { url: 'https://wx.10086.cn/qwhdhub/testReturn', jwt: 'test-rotated' },
+    }));
+    if (path === 'testReturn') return cb(null, { status: 200, headers: { 'Set-Cookie': rotated } }, '');
+    assert.match(req.headers.Cookie, /QWHD_SESSION_TOKEN=new/);
+    return cb(null, { status: 200 }, JSON.stringify(path === 'domark' ? mark : calendar()));
+  };
+  let done = 0;
+  runInNewContext(source, {
+    $persistentStore: { read: k => store[k], write: (v, k) => { store[k] = v; return true; } },
+    $httpClient: { get: http, post: http },
+    $notification: { post: (_, title) => assert.match(title, /签到成功/) }, $done: () => done++,
+  });
+  assert.equal(done, 1);
+  assert.deepEqual(trace.slice(2), ['login', 'appTokenLogin', 'testReturn', 'domark', 'markstatus']);
+  assert.equal(store[stateKey], '');
+  assert.equal(store[tokenKey], 'new');
+  assert.equal(JSON.parse(store.CMCC_QWHD_APP_AUTH).payload.jwtToken, 'test-rotated');
+});
+
+test('限流、暂时断网、无效响应和并发换号均不覆盖会话', () => {
+  const headers = { 'Set-Cookie': rotated };
+  for (const reply of [{ error: 'offline' }, { status: 429, headers }, { status: 503, headers },
+    { body: '<html>busy</html>', headers }, { body: { success: false, code: 'SUCCESS' }, headers },
+    { body: { code: 'FAILED' }, headers }, {}]) {
+    const { store, notes } = simulate(sessionSource(), { argument: 'keep:true:', replies: [reply] });
+    assert.equal(store[storeKey], initialCookie);
+    assert.equal(notes.length, 0);
+    assert.equal(store[stateKey] || '', '');
+  }
+  const { store } = simulate(sessionSource(), { argument: 'keep:true:', replies: [s => {
+    s[storeKey] = 'QWHD_SESSION_TOKEN=another';
+    return { headers };
+  }] });
+  assert.equal(store[storeKey], 'QWHD_SESSION_TOKEN=another');
+});
 const mark = { code: 'SUCCESS', status: 'PRIZE_NO_CONFIG' };
 const task = { id: 123456, taskType: 'accumulate', prizeType: '1', lottery: false };
 const draw = { id: 654321, taskType: 'accumulate', prizeType: '2', lottery: true, num: '21' };

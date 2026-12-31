@@ -20,6 +20,7 @@ var STORE_KEY = "CMCC_QWHD_COOKIE";
 var TOKEN_KEY = "CMCC_QWHD_TOKEN";
 var APP_AUTH_KEY = "CMCC_QWHD_APP_AUTH";
 var SSO_COOKIE_KEY = "CMCC_QWHD_SSO_COOKIE";
+var SESSION_STATE_KEY = "CMCC_QWHD_SESSION_STATE";
 var DEFAULT_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) " +
   "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148/wkwebview " +
@@ -42,7 +43,7 @@ function handleCapture() {
       captureCookie();
     }
   } catch (e) {
-    console.log("[" + NAME + "] 抓包处理失败：" + e);
+    console.log("[" + NAME + "] 未能读取签到会话");
   }
   $done({});
 }
@@ -132,6 +133,7 @@ function captureCookie() {
   }
   if (token !== oldToken) {
     $persistentStore.write(token, TOKEN_KEY);
+    $persistentStore.write("", SESSION_STATE_KEY);
     console.log("[" + NAME + "] QWHD_SESSION_TOKEN 已刷新");
   }
 }
@@ -150,7 +152,8 @@ function extractActUrl(referer) {
 function extractToken(cookie) {
   if (!cookie) return "";
   var m = String(cookie).match(/(?:^|;\s*)QWHD_SESSION_TOKEN=([^;]+)/);
-  return m ? decodeURIComponent(m[1].trim()) : "";
+  if (!m) return "";
+  try { return decodeURIComponent(m[1].trim()); } catch (_) { return m[1].trim(); }
 }
 
 function readAppAuth() {
@@ -179,11 +182,16 @@ function checkin() {
     return;
   }
 
-  postJson("/user/info", cookie, {}, appAuth && appAuth.ua, function (err, resp) {
+  var session = { cookie: cookie, manual: !!argCookie };
+  postJson("/user/info", session, {}, appAuth && appAuth.ua, function (err, resp) {
+    if (!argCookie && extractToken($persistentStore.read(STORE_KEY)) !== extractToken(session.cookie)) {
+      notifyResult("签到已暂停", "查询期间签到会话已变化，请重新运行签到");
+      return;
+    }
     if (err) {
-      debug.push("info:" + err);
+      debug.push("info:network");
     } else {
-      var cls = classify(resp.body);
+      var cls = resp.status === 401 || resp.sessionExpired ? "invalid" : classify(resp.body);
       debug.push("info:" + cls);
       if (cls === "invalid" || cls === "html") {
         if (appAuth && !argCookie) {
@@ -196,11 +204,12 @@ function checkin() {
       }
     }
 
-    runMarkFlow(cookie, appAuth && appAuth.ua, debug);
+    runMarkFlow(session, appAuth && appAuth.ua, debug);
   });
 }
 
 function renewAndRun(appAuth, debug) {
+  var original = $persistentStore.read(STORE_KEY) || "";
   renewSession(appAuth, debug, function (err, newCookie, jwt) {
     if (err || !newCookie) {
       notifyResult(
@@ -213,6 +222,7 @@ function renewAndRun(appAuth, debug) {
     var current = readAppAuth();
     if (
       !current || current.updatedAt !== appAuth.updatedAt ||
+      ($persistentStore.read(STORE_KEY) || "") !== original ||
       current.payload.token !== appAuth.payload.token ||
       current.payload.jwtToken !== appAuth.payload.jwtToken
     ) {
@@ -229,8 +239,9 @@ function renewAndRun(appAuth, debug) {
     $persistentStore.write(newCookie, STORE_KEY);
     var newTok = extractToken(newCookie);
     if (newTok) $persistentStore.write(newTok, TOKEN_KEY);
+    $persistentStore.write("", SESSION_STATE_KEY);
     debug.push("renew:ok");
-    runMarkFlow(newCookie, appAuth.ua, debug);
+    runMarkFlow({ cookie: newCookie, manual: false }, appAuth.ua, debug);
   });
 }
 
@@ -238,6 +249,8 @@ function renewSession(appAuth, debug, cb) {
   var ua = appAuth.ua || DEFAULT_UA;
   var actUrl = appAuth.actUrl || DEFAULT_ACT_URL;
   var jar = parseCookieHeader($persistentStore.read(SSO_COOKIE_KEY) || "");
+  // 本次换票使用活动页新签发的会话，路由 Cookie 可沿用。
+  delete jar.QWHD_SESSION_TOKEN;
 
   // 访问活动页，读取路由 Cookie 和指向 SSO 登录页的跳转地址。
   httpReq(
@@ -369,15 +382,15 @@ function renewSession(appAuth, debug, cb) {
   );
 }
 
-function runMarkFlow(cookie, ua, debug) {
+function runMarkFlow(session, ua, debug) {
   var date = todayYmd();
   var domarkCls = "unknown";
   var rewards = [];
 
-  postJson("/mark31/domark", cookie, { date: date }, ua, function (err2, resp2) {
+  postJson("/mark31/domark", session, { date: date }, ua, function (err2, resp2) {
     if (err2) {
       domarkCls = "error";
-      debug.push("domark:" + err2);
+      debug.push("domark:network");
     } else {
       domarkCls = classify(resp2.body);
       debug.push("domark:" + domarkCls);
@@ -389,7 +402,7 @@ function runMarkFlow(cookie, ua, debug) {
     }
 
     // 日签直发奖品与连签、累签、满签任务独立结算。再次运行时以日历当前的待领列表为准。
-    readCalendar(cookie, ua, function (calendar) {
+    readCalendar(session, ua, function (calendar) {
       var user = calendar && calendar.userinfo;
       var days = user && user.accumulateTimes != null ? String(user.accumulateTimes) : "";
       function finish() {
@@ -400,19 +413,19 @@ function runMarkFlow(cookie, ua, debug) {
         rewards.push("待领奖励未确认，请查看签到页");
         return finish();
       }
-      claimTaskAwards(cookie, ua, calendar.taskAwardChance, rewards, finish);
+      claimTaskAwards(session, ua, calendar.taskAwardChance, rewards, finish);
     });
   });
 }
 
-function readCalendar(cookie, ua, cb) {
-  postJson("/mark31/markstatus", cookie, {}, ua, function (err, resp) {
+function readCalendar(session, ua, cb) {
+  postJson("/mark31/markstatus", session, {}, ua, function (err, resp) {
     var result = !err && resp.status === 200 && safeJson(resp.body);
     cb(result && result.code === "SUCCESS" && result.success !== false ? result.data : null);
   });
 }
 
-function claimTaskAwards(cookie, ua, tasks, rewards, done) {
+function claimTaskAwards(session, ua, tasks, rewards, done) {
   // 签到日历中的普通奖励和抽奖机会使用同一领取接口，任务编号由服务端下发。
   var queue = [];
   tasks.forEach(function (task) {
@@ -430,13 +443,13 @@ function claimTaskAwards(cookie, ua, tasks, rewards, done) {
   function next() {
     if (index < queue.length) {
       var item = queue[index++];
-      postJson("/mark31/taskAward/" + item.id, cookie, {}, ua, function (err, resp) {
+      postJson("/mark31/taskAward/" + item.id, session, {}, ua, function (err, resp) {
         item.result = !err && resp.status === 200 ? safeJson(resp.body) : null;
         next();
       });
       return;
     }
-    readCalendar(cookie, ua, function (calendar) {
+    readCalendar(session, ua, function (calendar) {
       var pending = calendar && calendar.taskAwardChance;
       queue.forEach(function (item) {
         rewards.push(awardMessage(item, pending));
@@ -586,7 +599,9 @@ function mergeSetCookies(jar, headers) {
     if (String(k).toLowerCase() !== "set-cookie") return;
     var val = headers[k];
     if (Array.isArray(val)) {
-      list = list.concat(val);
+      val.forEach(function (line) {
+        list = list.concat(String(line).split(/,(?=\s*[^;=,\s]+=[^;,]*)/));
+      });
     } else if (val != null) {
       // Expires 日期中也含有逗号，只在下一个 Cookie 名称前拆分。
       list = list.concat(String(val).split(/,(?=\s*[^;=,\s]+=[^;,]*)/));
@@ -598,7 +613,13 @@ function mergeSetCookies(jar, headers) {
     if (idx <= 0) return;
     var k = first.slice(0, idx).trim();
     var v = first.slice(idx + 1).trim();
-    if (k && v) jar[k] = v;
+    var age = String(item).match(/;\s*max-age\s*=\s*(-?\d+)/i);
+    var expires = String(item).match(/;\s*expires=([^;]+)/i);
+    if (!v || (age ? Number(age[1]) <= 0 : expires && Date.parse(expires[1]) <= Date.now())) {
+      delete jar[k];
+    } else if (k) {
+      jar[k] = v;
+    }
   });
   return jar;
 }
@@ -637,16 +658,46 @@ function httpReq(method, opts, cb) {
   });
 }
 
-function postJson(path, cookie, body, ua, cb) {
+// 签到、日历和领奖共享本次会话。手动 Cookie 只在本次运行内更新。
+function syncSession(session, resp) {
+  if (resp.status !== 200) return;
+  var jar = parseCookieHeader(session.cookie);
+  var changed = mergeSetCookies({ QWHD_SESSION_TOKEN: jar.QWHD_SESSION_TOKEN }, resp.headers);
+  if (!changed.QWHD_SESSION_TOKEN) {
+    resp.sessionExpired = true;
+    return;
+  }
+  var result = safeJson(resp.body);
+  if (!result || result.success === false || classify(resp.body) !== "success") return;
+  jar.QWHD_SESSION_TOKEN = changed.QWHD_SESSION_TOKEN;
+  if (changed.qwhd_center_router) jar.qwhd_center_router = changed.qwhd_center_router;
+  var next = buildCookieHeader(jar);
+  if (!session.manual && $persistentStore.read(STORE_KEY) === session.cookie) {
+    if (next !== session.cookie && $persistentStore.write(next, STORE_KEY)) {
+      $persistentStore.write(extractToken(next), TOKEN_KEY);
+    }
+    if ($persistentStore.read(SESSION_STATE_KEY) === "paused") $persistentStore.write("", SESSION_STATE_KEY);
+  }
+  session.cookie = next;
+}
+
+function postJson(path, session, body, ua, cb) {
   httpReq(
     "post",
     {
       url: BASE + path,
-      headers: buildHeaders(cookie, ua),
+      headers: buildHeaders(session.cookie, ua),
       body: JSON.stringify(body || {}),
-      "auto-redirect": true,
+      "auto-redirect": false,
     },
-    cb
+    function (error, resp) {
+      if (!error) {
+        if (resp.status >= 300 && resp.status < 400 &&
+            /\/qwhdsso\/login(?:\?|$)/i.test(getHeader(resp.headers, "Location"))) resp.sessionExpired = true;
+        syncSession(session, resp);
+      }
+      cb(error, resp);
+    }
   );
 }
 
@@ -688,6 +739,8 @@ function classify(body) {
     var code = String(obj.code || obj.retCode || obj.resultCode || "").toUpperCase();
     var status = String(obj.status || "").toUpperCase();
     var msg = String(obj.msg || obj.message || obj.retMsg || "");
+    if (/^(GOTO_LOGIN|NOT_LOGIN|NEED_LOGIN|TOKEN_EXPIRED)$/.test(code) ||
+        /^(GOTO_LOGIN|NOT_LOGIN|NEED_LOGIN|TOKEN_EXPIRED)$/.test(status)) return "invalid";
     if (
       status === "HAVE_MARKED" ||
       status === "TODAY_MARKED" ||
