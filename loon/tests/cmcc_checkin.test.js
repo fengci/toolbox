@@ -6,6 +6,7 @@ const { runInNewContext } = require('node:vm');
 
 const source = readFileSync(join(__dirname, '../scripts/cmcc_checkin.js'), 'utf8');
 const sessionSource = () => readFileSync(join(__dirname, '../scripts/cmcc_session.js'), 'utf8');
+const renewal = { keepAlive: true, enabled: true, cookie: '' };
 const storeKey = 'CMCC_QWHD_COOKIE';
 const tokenKey = 'CMCC_QWHD_TOKEN';
 const stateKey = 'CMCC_QWHD_SESSION_STATE';
@@ -50,8 +51,19 @@ test('用户信息接口换发会话时，签到与日历使用新 Cookie', () =
   }
 });
 
+test('插件默认关闭续期，独立的定时任务按名称传入开关和 Cookie', () => {
+  const plugin = readFileSync(join(__dirname, '../plugins/cmcc_checkin.plugin'), 'utf8');
+  assert.match(plugin, /^keepAlive\s*=\s*switch,false,/m);
+  const jobs = plugin.split('\n').filter(line => line.startsWith('cron ') && line.includes('/cmcc_session.js'));
+  assert.equal(jobs.length, 1);
+  assert.match(jobs[0], /^cron "7,27,47 \* \* \* \*"/);
+  assert.match(jobs[0], /enable=\{keepAlive\}/);
+  const keys = jobs[0].match(/argument=\{([^}]+)\}/)[1].split(',');
+  assert.deepEqual(keys.sort(), Object.keys(renewal).sort());
+});
+
 test('后台续期只查询一次用户信息，并保存服务器换发的 Cookie', () => {
-  const { calls, notes, store, logs } = simulate(sessionSource(), { argument: 'keep:true:', replies: [
+  const { calls, notes, store, logs } = simulate(sessionSource(), { argument: renewal, replies: [
     { headers: { 'set-cookie': 'qwhd_center_router=B; Expires=Wed, 01 Jan 2031 00:00:00 GMT, ' + rotated } },
   ] });
   assert.deepEqual(calls.map(r => r.url), ['https://wx.10086.cn/qwhdhub/api/mark/user/info']);
@@ -66,10 +78,15 @@ test('后台续期只查询一次用户信息，并保存服务器换发的 Cook
 });
 
 test('定时签到关闭、手动 Cookie、空凭据和未知参数均不续期', () => {
-  for (const argument of ['keep:false:', 'keep:true:QWHD_SESSION_TOKEN=manual', '', undefined]) {
+  for (const argument of [
+    { ...renewal, keepAlive: false }, { ...renewal, enabled: false },
+    { ...renewal, cookie: 'QWHD_SESSION_TOKEN=manual' }, { ...renewal, enabled: 'false' },
+    { keepAlive: true, enabled: true }, { enabled: true, cookie: '' },
+    'keep:{enabled}:{cookie}', 'keep:true:', '', null, undefined,
+  ]) {
     assert.equal(simulate(sessionSource(), { argument }).calls.length, 0);
   }
-  assert.equal(simulate(sessionSource(), { argument: 'keep:true:', store: {} }).calls.length, 0);
+  assert.equal(simulate(sessionSource(), { argument: renewal, store: {} }).calls.length, 0);
 });
 
 test('登录失效后暂停后台请求，App 同步新会话后可继续续期', () => {
@@ -77,7 +94,7 @@ test('登录失效后暂停后台请求，App 同步新会话后可继续续期'
     { body: { code: 'FAILED', status: 'GOTO_LOGIN' } },
     { status: 302, headers: { location: 'https://wx.10086.cn/qwhdsso/login?actUrl=demo' } },
     { headers: { 'Set-Cookie': 'QWHD_SESSION_TOKEN=; Max-Age=0' } }]) {
-    const argument = 'keep:true:';
+    const argument = renewal;
     const { store, notes } = simulate(sessionSource(), { argument, replies: [reply] });
     assert.equal(notes.length, 0);
     assert.equal(store[storeKey], initialCookie);
@@ -90,7 +107,7 @@ test('登录失效后暂停后台请求，App 同步新会话后可继续续期'
 
 test('服务器延长原 Cookie 时无需变更令牌，仍记录续期成功时间', () => {
   const before = Date.now();
-  const { store } = simulate(sessionSource(), { argument: 'keep:1:', replies: [
+  const { store } = simulate(sessionSource(), { argument: { ...renewal, cookie: null }, replies: [
     { headers: { 'Set-Cookie': ['QWHD_SESSION_TOKEN=old; Max-Age=1800', 'unrelated=abc'] } },
   ] });
   assert.ok(Number(store[stateKey]) >= before);
@@ -157,12 +174,12 @@ test('限流、暂时断网、无效响应和并发换号均不覆盖会话', ()
   for (const reply of [{ error: 'offline' }, { status: 429, headers }, { status: 503, headers },
     { body: '<html>busy</html>', headers }, { body: { success: false, code: 'SUCCESS' }, headers },
     { body: { code: 'FAILED' }, headers }, {}]) {
-    const { store, notes } = simulate(sessionSource(), { argument: 'keep:true:', replies: [reply] });
+    const { store, notes } = simulate(sessionSource(), { argument: renewal, replies: [reply] });
     assert.equal(store[storeKey], initialCookie);
     assert.equal(notes.length, 0);
     assert.equal(store[stateKey] || '', '');
   }
-  const { store } = simulate(sessionSource(), { argument: 'keep:true:', replies: [s => {
+  const { store } = simulate(sessionSource(), { argument: renewal, replies: [s => {
     s[storeKey] = 'QWHD_SESSION_TOKEN=another';
     return { headers };
   }] });

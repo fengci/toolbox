@@ -7,8 +7,10 @@
   var tokenKey = "CMCC_QWHD_TOKEN";
   var stateKey = "CMCC_QWHD_SESSION_STATE";
   var session = "QWHD_SESSION_TOKEN";
-  var arg = typeof $argument === "string" ? $argument : "";
-  if (!/^keep:(true|1):$/i.test(arg)) return $done();
+  // Loon 将开关作为布尔值传入，留空的 Cookie 可以是空字符串或 null。
+  var arg = typeof $argument === "object" ? $argument : null;
+  if (!arg || arg.keepAlive !== true || arg.enabled !== true) return $done();
+  if (arg.cookie !== null && (typeof arg.cookie !== "string" || arg.cookie.trim())) return $done();
 
   var cookie = $persistentStore.read(cookieKey) || "";
   var state = $persistentStore.read(stateKey) || "";

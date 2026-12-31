@@ -30,7 +30,7 @@ http-request ^https://wx\.10086\.cn/qwhdhub/ script-path=https://raw.githubuserc
 cron {cronExpr} script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/cmcc_checkin.js, tag=中国移动签到, timeout=60, argument={cookie}, enable={enabled}
 
 # 在每小时的第 7、27、47 分钟检查会话，独立于签到和领奖。
-cron "7,27,47 * * * *" script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/cmcc_session.js, tag=中国移动签到续期, timeout=20, argument="keep:{enabled}:{cookie}", enable={keepAlive}
+cron "7,27,47 * * * *" script-path=https://raw.githubusercontent.com/fengci/toolbox/main/loon/scripts/cmcc_session.js, tag=中国移动签到续期, timeout=20, argument={keepAlive,enabled,cookie}, enable={keepAlive}
 
 [Mitm]
 hostname = wx.10086.cn
